@@ -1,17 +1,13 @@
 import sys
-import threading
 from pathlib import Path
 
 import config
-from api.ib_client import IBClient
-from core.contracts import create_future_contract, create_us_stock
+from api.ib_client import connect_ib_client
+from core.contracts import create_configured_instrument
+from core.data_handler import DataHandler
+from data_getters.ibkr_getter import IbkrBarGetter
 
-HISTORICAL_REQ_ID = 1
 OUTPUT_DIR = Path("data")
-
-
-def run_loop(ib_client: IBClient) -> None:
-    ib_client.run()
 
 
 def main() -> None:
@@ -20,53 +16,33 @@ def main() -> None:
 
     OUTPUT_DIR.mkdir(exist_ok=True)
 
-    ib_client = IBClient()
-    ib_client.connect(config.TWS_HOST, config.TWS_PORT, config.DOWNLOAD_CLIENT_ID)
-    threading.Thread(target=run_loop, args=(ib_client,), daemon=True).start()
-
-    if not ib_client.connected_event.wait(timeout=10):
-        print("Timed out waiting for TWS connection (nextValidId not received).")
-        ib_client.disconnect()
+    ib_client = connect_ib_client(config.TWS_HOST, config.TWS_PORT, config.DOWNLOAD_CLIENT_ID)
+    if ib_client is None:
         return
 
-    if config.DOWNLOAD_INSTRUMENT == "future":
-        symbol = config.FUTURES_SYMBOL
-        contract = create_future_contract(
-            config.FUTURES_SYMBOL,
-            config.FUTURES_EXCHANGE,
-            config.FUTURES_CONTRACT_MONTH,
-        )
-        use_regular_trading_hours_only = 0
-    else:
-        symbol = config.TARGET_TICKERS[0]
-        contract = create_us_stock(symbol)
-        use_regular_trading_hours_only = 1
+    instrument = create_configured_instrument(config.DOWNLOAD_INSTRUMENT)
 
-    ib_client.data_handler.clear()
-    ib_client.historical_data_end_event.clear()
-    ib_client.reqHistoricalData(
-        HISTORICAL_REQ_ID,
-        contract,
-        "",            # endDateTime: "" means now
-        duration_str,
-        bar_size,
-        "TRADES",
-        use_regular_trading_hours_only,
-        1,             # formatDate: yyyymmdd HH:mm:ss
-        False,         # keepUpToDate: one-shot snapshot
-        [],            # chartOptions
+    # DATA GETTER -> DATA FORMATTER -> DATA HANDLER, then save the DataFrame.
+    data_handler = DataHandler()
+    bar_getter = IbkrBarGetter(
+        ib_client,
+        data_handler,
+        instrument.contract,
+        instrument.symbol,
+        instrument.use_regular_trading_hours_only,
     )
+    bar_getter.request_bars(duration_str, bar_size, keep_up_to_date=False)
 
-    if not ib_client.historical_data_end_event.wait(timeout=120):
+    if not bar_getter.wait_for_history(timeout_seconds=120):
         print("Timed out waiting for historical data download.")
         ib_client.disconnect()
         return
 
-    price_dataframe = ib_client.data_handler.get_dataframe()
+    price_dataframe = data_handler.get_dataframe()
     sanitized_bar_size = bar_size.replace(" ", "")
-    output_path = OUTPUT_DIR / f"{symbol.lower()}_{sanitized_bar_size}.csv"
+    output_path = OUTPUT_DIR / f"{instrument.symbol.lower()}_{sanitized_bar_size}.csv"
     price_dataframe.to_csv(output_path)
-    print(f"Saved {len(price_dataframe)} bars of {symbol} ({bar_size}) to {output_path}")
+    print(f"Saved {len(price_dataframe)} bars of {instrument.symbol} ({bar_size}) to {output_path}")
 
     ib_client.disconnect()
 

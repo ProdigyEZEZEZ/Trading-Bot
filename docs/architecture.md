@@ -53,6 +53,13 @@ Useful combos:
 
 `ENABLE_ORDERS` requires `ENABLE_STRATEGY`. If strategy is off, orders stay off.
 
+How the flags behave in the code (`config.py`):
+
+- **Strategy on, orders off (`main.py`):** strategy → risk → sizing still run, but the create-order stage is the local simulator. It prints `[orders off] simulated BUY ...` and sends nothing to the venue.
+- **`backtest.py`:** never sends orders, whatever `ENABLE_ORDERS` says. Fills are always simulated.
+- **Strategy off:** `main.py` does not request the account balance or size anything; it only feeds `plot_data`.
+- `ENABLE_ORDERS` ships as `False`.
+
 ## Sequence — one bar / update
 
 ```mermaid
@@ -107,17 +114,29 @@ Not a pipeline stage with its own runtime service — the contract produced by t
 
 `DataHandler` only understands this interface, not raw IBKR/Kalshi/Tiger payloads.
 
-## Planned pieces
+Details as implemented (`core/bar_packet.py`):
 
-| Piece | Role |
-|-------|------|
-| Data getters | Venue-specific raw fetch / stream / replay |
-| Data formatter | Raw → shared interface (one formatter per venue or one module with adapters) |
-| DataHandler | Interface → DataFrame append/update |
-| plot_data | DataFrame → charts (IBKR vs Kalshi overlay, etc.) |
-| Strategy / Risk / Sizing | Existing trading logic |
-| Create order | Venue-specific send (later: IBKR / Kalshi / Tiger) |
-| Mode flags | `ENABLE_PLOT` / `ENABLE_STRATEGY` / `ENABLE_ORDERS` |
+- `time` is timezone-naive: the wall-clock time the venue reported (for IBKR, the time zone name TWS appends is dropped). Venues are not yet normalised to one time zone.
+- An update (`is_update = true`) replaces the latest row only if it has the same `time`; an update with a newer `time` is the start of the next bar and is appended.
+
+## Where each piece lives
+
+Implemented so far: IBKR (live + historical), CSV replay, and Kalshi **market data** (public REST candles, charted by `plot_kalshi.py`). Kalshi trading and Tiger are not built yet.
+
+| Piece | Role | Code |
+|-------|------|------|
+| Data getters | Venue-specific raw fetch / stream / replay | `data_getters/ibkr_getter.py`, `data_getters/csv_getter.py`, `data_getters/kalshi_getter.py` |
+| Data formatter | Raw → shared interface, one formatter per source | `data_formatters/ibkr_formatter.py`, `data_formatters/csv_formatter.py`, `data_formatters/kalshi_formatter.py` |
+| Shared interface | `BarPacket` | `core/bar_packet.py` |
+| DataHandler | Interface → DataFrame append/update | `core/data_handler.py` |
+| plot_data | DataFrame → charts | `core/plot_data.py` |
+| Strategy | Signal | `strategy/` |
+| Risk | Stops: allow / flatten | `core/risk.py` |
+| Position sizing | Quantity | `core/position_sizing.py` |
+| Create order | Venue-specific send, or simulated fill | `core/orders.py` (IBKR), `core/simulated_orders.py` |
+| Mode flags | `ENABLE_PLOT` / `ENABLE_STRATEGY` / `ENABLE_ORDERS` | `config.py` |
+
+`core/pipeline.py` (`TradingPipeline`) is the code that walks one DataFrame through plot_data and strategy → risk → position sizing → create order. `main.py` (live) and `backtest.py` (replay) both build the stages above and feed it; `api/ib_client.py` is the IBKR connection the IBKR getter and order executor share.
 
 ## Rules
 

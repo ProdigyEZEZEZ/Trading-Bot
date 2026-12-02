@@ -1,12 +1,14 @@
 import threading
+from typing import Callable
 
 from ibapi.client import EClient, MAX_CLIENT_VER
 from ibapi.common import BarData
 from ibapi.wrapper import EWrapper
 
-from core.data_handler import DataHandler
-
 MIN_API_VERSION_FOR_FRACTIONAL_SIZES = 163
+
+# Called on the API thread with (raw_bar, is_update) for every bar TWS sends.
+RawBarListener = Callable[[BarData, bool], None]
 
 
 def warn_if_ibapi_too_old() -> None:
@@ -30,7 +32,9 @@ class IBClient(EWrapper, EClient):
         EClient.__init__(self, self)
         self.next_order_id = None
         self.connected_event = threading.Event()
-        self.data_handler = DataHandler()
+        # Set by the data getter. Raw bars are handed over untouched; the
+        # connection itself never formats or stores market data.
+        self.raw_bar_listener: RawBarListener | None = None
         self.historical_data_end_event = threading.Event()
         self.new_bar_event = threading.Event()
         self.available_cash: float | None = None
@@ -78,8 +82,12 @@ class IBClient(EWrapper, EClient):
         self.next_order_id = orderId
         self.connected_event.set()
 
+    def _forward_raw_bar(self, bar: BarData, is_update: bool) -> None:
+        if self.raw_bar_listener is not None:
+            self.raw_bar_listener(bar, is_update)
+
     def historicalData(self, reqId: int, bar: BarData):
-        self.data_handler.add_bar(bar)
+        self._forward_raw_bar(bar, is_update=False)
 
     def historicalDataEnd(self, reqId: int, start: str, end: str):
         print(f"Historical data download complete | reqId={reqId} | {start} -> {end}")
@@ -87,7 +95,8 @@ class IBClient(EWrapper, EClient):
 
     def historicalDataUpdate(self, reqId: int, bar: BarData):
         # Fired only when reqHistoricalData was called with keepUpToDate=True.
-        self.data_handler.add_or_update_bar(bar)
+        # Forward first so the bar is stored before the main thread is woken.
+        self._forward_raw_bar(bar, is_update=True)
         self.new_bar_event.set()
 
     def orderStatus(self, orderId, status, filled, remaining, avgFillPrice,
@@ -102,3 +111,27 @@ class IBClient(EWrapper, EClient):
 
     def execDetails(self, reqId, contract, execution):
         print(f"Exec | {contract.symbol} | {execution.side} {execution.shares} @ {execution.price}")
+
+
+def connect_ib_client(
+    host: str,
+    port: int,
+    client_id: int,
+    timeout_seconds: float = 10,
+) -> IBClient | None:
+    """Connect to TWS and run the ibapi message loop on a background thread.
+
+    Returns the client once the handshake completes (nextValidId received),
+    or None if TWS did not respond in time.
+    """
+    ib_client = IBClient()
+    ib_client.connect(host, port, client_id)
+    threading.Thread(target=ib_client.run, daemon=True).start()
+
+    # Wait for the handshake to complete (nextValidId sets this) before sending
+    # requests, rather than guessing with a fixed sleep.
+    if not ib_client.connected_event.wait(timeout=timeout_seconds):
+        print("Timed out waiting for TWS connection (nextValidId not received).")
+        ib_client.disconnect()
+        return None
+    return ib_client

@@ -1,206 +1,135 @@
-import threading
-
 import config
-from api.ib_client import IBClient
-from core.contracts import create_future_contract, create_us_stock
-from core.orders import create_market_order
-from core.position_sizing import calculate_shares
-from core.risk import PositionState, check_risk_stops
+from api.ib_client import IBClient, connect_ib_client
+from core.contracts import create_configured_instrument
+from core.data_handler import DataHandler
+from core.orders import IbkrOrderExecutor
+from core.pipeline import TradingPipeline
+from core.simulated_orders import SimulatedOrderExecutor
+from data_getters.ibkr_getter import IbkrBarGetter
 from strategy.engine import Strategy
 
-HISTORICAL_REQ_ID = 1
 ACCOUNT_SUMMARY_REQ_ID = 9001
 WARMUP_DURATION = "1 D"
 BAR_SIZE = "10 secs"
+# How often the main thread wakes to keep the chart window responsive while it
+# waits for the next bar. Only used when ENABLE_PLOT is on.
+PLOT_EVENT_INTERVAL_SECONDS = 0.1
 
 
-def run_loop(ib_client: IBClient) -> None:
-    """Run the ibapi message loop. Executes on a background thread."""
-    ib_client.run()
+def request_available_cash(ib_client: IBClient) -> float | None:
+    """Subscribe to the account cash balance and return the first value.
 
-
-def place_buy_order(
-    ib_client: IBClient,
-    contract,
-    symbol: str,
-    last_close: float,
-) -> int:
-    """Size a BUY off available cash and submit it. Returns share count placed
-    (0 if the order was skipped)."""
-    if ib_client.next_order_id is None or ib_client.available_cash is None:
-        return 0
-
-    shares = calculate_shares(ib_client.available_cash, last_close, config.POSITION_SIZE_PCT)
-    if shares <= 0:
-        print(
-            f"Skip BUY {symbol}: cash=${ib_client.available_cash:.2f} "
-            f"@ ${last_close:.2f} would size 0 shares"
-        )
-        return 0
-
-    order = create_market_order("BUY", shares)
-    order_id = ib_client.next_order_id
-    ib_client.next_order_id += 1
-    print(
-        f"Placing BUY {shares} {symbol} @~${last_close:.2f} "
-        f"(cash=${ib_client.available_cash:.2f}) | orderId={order_id}"
-    )
-    ib_client.placeOrder(order_id, contract, order)
-
-    # Optimistic local decrement so back-to-back signals don't over-allocate.
-    # TWS will push the authoritative balance via the account-summary feed.
-    ib_client.available_cash -= shares * last_close
-    return shares
-
-
-def place_sell_order(
-    ib_client: IBClient,
-    contract,
-    symbol: str,
-    shares: int,
-    last_close: float,
-) -> bool:
-    """Submit a SELL that closes out `shares`. Returns True on submission."""
-    if ib_client.next_order_id is None or shares <= 0:
-        return False
-
-    order = create_market_order("SELL", shares)
-    order_id = ib_client.next_order_id
-    ib_client.next_order_id += 1
-    print(f"Placing SELL {shares} {symbol} @~${last_close:.2f} | orderId={order_id}")
-    ib_client.placeOrder(order_id, contract, order)
-
-    if ib_client.available_cash is not None:
-        ib_client.available_cash += shares * last_close
-    return True
-
-
-def main() -> None:
-    ib_client = IBClient()
-    ib_client.connect(config.TWS_HOST, config.TWS_PORT, config.LIVE_CLIENT_ID)
-
-    threading.Thread(target=run_loop, args=(ib_client,), daemon=True).start()
-
-    # Wait for the handshake to complete (nextValidId sets this) before sending
-    # requests, rather than guessing with a fixed sleep.
-    if not ib_client.connected_event.wait(timeout=10):
-        print("Timed out waiting for TWS connection (nextValidId not received).")
-        ib_client.disconnect()
-        return
-
-    # Subscribe to the cash balance. TWS keeps pushing updates on this rolling
-    # subscription, so available_cash stays roughly fresh during the session.
+    TWS keeps pushing updates on this rolling subscription, so
+    ib_client.available_cash stays roughly fresh during the session.
+    Returns None (after printing why) if no balance arrived.
+    """
     ib_client.account_summary_event.clear()
     ib_client.reqAccountSummary(ACCOUNT_SUMMARY_REQ_ID, "All", "TotalCashValue")
     if not ib_client.account_summary_event.wait(timeout=10):
         print("Timed out waiting for account summary from TWS.")
-        ib_client.disconnect()
-        return
+        return None
 
     if ib_client.available_cash is None:
         print("Account summary returned but no TotalCashValue tag was provided.")
-        ib_client.disconnect()
-        return
+        return None
     print(f"Account cash: ${ib_client.available_cash:,.2f}")
+    return ib_client.available_cash
 
-    if config.LIVE_INSTRUMENT == "future":
-        symbol = config.FUTURES_SYMBOL
-        contract = create_future_contract(
-            config.FUTURES_SYMBOL,
-            config.FUTURES_EXCHANGE,
-            config.FUTURES_CONTRACT_MONTH,
-        )
-        use_regular_trading_hours_only = 0
-    else:
-        symbol = config.TARGET_TICKERS[0]
-        contract = create_us_stock(symbol)
-        use_regular_trading_hours_only = 1
 
-    ib_client.data_handler.clear()
-    ib_client.historical_data_end_event.clear()
-    ib_client.new_bar_event.clear()
-    ib_client.reqHistoricalData(
-        HISTORICAL_REQ_ID,
-        contract,
-        "",                # endDateTime: "" means now
-        WARMUP_DURATION,   # durationStr: history pulled before live updates
-        BAR_SIZE,          # barSizeSetting
-        "TRADES",          # whatToShow
-        use_regular_trading_hours_only,
-        1,                 # formatDate: yyyymmdd HH:mm:ss
-        True,              # keepUpToDate: switch to live updates after history
-        [],                # chartOptions
+def main() -> None:
+    plot_enabled = config.ENABLE_PLOT
+    strategy_enabled = config.ENABLE_STRATEGY
+    # Orders need a strategy to size them: with strategy off, orders stay off.
+    orders_enabled = strategy_enabled and config.ENABLE_ORDERS
+    print(
+        f"Modes: plot={'on' if plot_enabled else 'off'}, "
+        f"strategy={'on' if strategy_enabled else 'off'}, "
+        f"orders={'ON - sending to TWS' if orders_enabled else 'off'}"
     )
-
-    if not ib_client.historical_data_end_event.wait(timeout=60):
-        print("Timed out waiting for historical data download.")
-        ib_client.disconnect()
+    if not plot_enabled and not strategy_enabled:
+        print("Nothing to do: ENABLE_PLOT and ENABLE_STRATEGY are both off in config.py.")
         return
 
-    strategy = Strategy(config.STRATEGY_NAME)
-    initial_dataframe = ib_client.data_handler.get_dataframe()
-    print(f"Warm-up complete. {len(initial_dataframe)} bars loaded. Entering live loop for {symbol}.")
+    ib_client = connect_ib_client(config.TWS_HOST, config.TWS_PORT, config.LIVE_CLIENT_ID)
+    if ib_client is None:
+        return
 
-    position_state: PositionState | None = None
-    last_seen_bar_time = None
-
+    account_summary_subscribed = False
     try:
-        while True:
-            ib_client.new_bar_event.wait()
-            ib_client.new_bar_event.clear()
+        instrument = create_configured_instrument(config.LIVE_INSTRUMENT)
+        symbol = instrument.symbol
 
-            price_dataframe = ib_client.data_handler.get_dataframe()
-            if price_dataframe.empty:
-                continue
+        strategy = None
+        order_executor = None
+        if strategy_enabled:
+            account_summary_subscribed = True
+            available_cash = request_available_cash(ib_client)
+            if available_cash is None:
+                return
 
-            current_bar_time = price_dataframe.index[-1]
-            is_new_bar = current_bar_time != last_seen_bar_time
-            last_seen_bar_time = current_bar_time
-
-            last_close = float(price_dataframe["Close"].iloc[-1])
-
-            # ----------------------------------------------------------
-            # RISK CHECKS — same logic the backtester uses, applied to
-            # the live position. Tick bars_held only on completed bars so
-            # mid-bar updates from TWS don't burn through MAX_HOLD_BARS.
-            # ----------------------------------------------------------
-            if position_state is not None:
-                if is_new_bar:
-                    position_state.tick()
-                position_state.update_trailing_high(last_close)
-
-                stop_reason = check_risk_stops(
-                    position_state=position_state,
-                    current_price=last_close,
-                    trailing_stop_pct=config.TRAILING_STOP_PCT,
-                    max_hold_bars=config.MAX_HOLD_BARS,
+            strategy = Strategy(config.STRATEGY_NAME)
+            if orders_enabled:
+                order_executor = IbkrOrderExecutor(ib_client, instrument.contract, symbol)
+            else:
+                # Same sizing as a real run, but fills are simulated locally.
+                order_executor = SimulatedOrderExecutor(
+                    starting_cash=available_cash, symbol=symbol, print_fills=True
                 )
-                if stop_reason is not None:
-                    print(f"{stop_reason} fired for {symbol} @ ${last_close:.2f}")
-                    if place_sell_order(ib_client, contract, symbol, position_state.shares, last_close):
-                        position_state = None
-                    continue
 
-            # ----------------------------------------------------------
-            # STRATEGY SIGNAL — only reached if no stop fired this bar.
-            # ----------------------------------------------------------
-            signal = strategy.generate_signals(price_dataframe)
+        # DATA GETTER -> DATA FORMATTER -> DATA HANDLER (runs on the API thread).
+        data_handler = DataHandler()
+        bar_getter = IbkrBarGetter(
+            ib_client,
+            data_handler,
+            instrument.contract,
+            symbol,
+            instrument.use_regular_trading_hours_only,
+        )
+        # keep_up_to_date: TWS switches to live updates once history is delivered.
+        bar_getter.request_bars(WARMUP_DURATION, BAR_SIZE, keep_up_to_date=True)
+        if not bar_getter.wait_for_history(timeout_seconds=60):
+            print("Timed out waiting for historical data download.")
+            return
 
-            if signal == "BUY" and position_state is None:
-                shares_placed = place_buy_order(ib_client, contract, symbol, last_close)
-                if shares_placed > 0:
-                    position_state = PositionState(
-                        shares=shares_placed,
-                        entry_price=last_close,
-                        highest_price_since_entry=last_close,
-                    )
-            elif signal == "SELL" and position_state is not None:
-                if place_sell_order(ib_client, contract, symbol, position_state.shares, last_close):
-                    position_state = None
+        initial_dataframe = data_handler.get_dataframe()
+        print(f"Warm-up complete. {len(initial_dataframe)} bars loaded. Entering live loop for {symbol}.")
+
+        price_plot = None
+        if plot_enabled:
+            from core.plot_data import PricePlot
+
+            price_plot = PricePlot(title=f"{symbol} — live {BAR_SIZE} bars")
+            price_plot.update(symbol, initial_dataframe)
+            price_plot.draw()
+
+        pipeline = TradingPipeline(
+            symbol=symbol,
+            strategy=strategy,
+            order_executor=order_executor,
+            price_plot=price_plot,
+            position_size_pct=config.POSITION_SIZE_PCT,
+            trailing_stop_pct=config.TRAILING_STOP_PCT,
+            max_hold_bars=config.MAX_HOLD_BARS,
+            print_events=True,
+        )
+
+        while True:
+            if price_plot is None:
+                bar_getter.wait_for_bar_update()
+            else:
+                # Same wait, but wake regularly so the chart window stays responsive.
+                while not bar_getter.wait_for_bar_update(PLOT_EVENT_INTERVAL_SECONDS):
+                    price_plot.process_gui_events()
+
+            # DATA HANDLER -> plot / strategy -> risk -> sizing -> order
+            pipeline.process(data_handler.get_dataframe())
+            if price_plot is not None:
+                price_plot.draw()
     except KeyboardInterrupt:
         print("Shutting down.")
     finally:
-        ib_client.cancelAccountSummary(ACCOUNT_SUMMARY_REQ_ID)
+        if account_summary_subscribed:
+            ib_client.cancelAccountSummary(ACCOUNT_SUMMARY_REQ_ID)
         ib_client.disconnect()
 
 

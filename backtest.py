@@ -1,39 +1,42 @@
 import sys
 from pathlib import Path
 
-import pandas as pd
-
 import config
-from core.backtester import Backtester
+from core.data_handler import DataHandler
+from core.pipeline import TradingPipeline
+from core.simulated_orders import SimulatedOrderExecutor
+from data_formatters.csv_formatter import format_csv_row
+from data_getters.csv_getter import read_csv_bar_rows, symbol_from_csv_path
 from strategy.engine import Strategy
 
 
-def load_price_dataframe(csv_path: Path) -> pd.DataFrame:
-    if not csv_path.exists():
-        raise FileNotFoundError(
-            f"CSV not found at {csv_path}. "
-            f"Generate one with: python download_data.py"
-        )
-    price_dataframe = pd.read_csv(csv_path, parse_dates=["time"], index_col="time")
-    return price_dataframe.sort_index()
+def summarize_results(
+    trade_log: list[dict],
+    starting_cash: float,
+    final_cash: float,
+    open_position_shares: int,
+    final_close: float,
+) -> dict:
+    final_equity = final_cash + open_position_shares * final_close
+
+    completed_trades = [trade for trade in trade_log if trade["pnl"] is not None]
+    winning_trades = [trade for trade in completed_trades if trade["pnl"] > 0]
+    win_rate = len(winning_trades) / len(completed_trades) if completed_trades else 0.0
+    total_return = (final_equity - starting_cash) / starting_cash
+
+    return {
+        "num_signals": len(trade_log),
+        "num_completed_trades": len(completed_trades),
+        "win_rate": win_rate,
+        "starting_cash": starting_cash,
+        "final_equity": final_equity,
+        "total_return": total_return,
+        "open_position_shares": open_position_shares,
+        "trade_log": trade_log,
+    }
 
 
-def main() -> None:
-    csv_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/historical.csv")
-
-    price_dataframe = load_price_dataframe(csv_path)
-    print(f"Loaded {len(price_dataframe)} bars from {csv_path}")
-    print("risk management: trailing stop percentage =", config.TRAILING_STOP_PCT, "max hold bars =", config.MAX_HOLD_BARS)
-    strategy = Strategy(config.STRATEGY_NAME)
-    backtester = Backtester(
-        strategy=strategy,
-        starting_cash=config.STARTING_CASH,
-        position_pct=config.POSITION_SIZE_PCT,
-        trailing_stop_pct=config.TRAILING_STOP_PCT,
-        max_hold_bars=config.MAX_HOLD_BARS,
-    )
-    results = backtester.run(price_dataframe)
-
+def print_results(results: dict) -> None:
     print("=" * 60)
     print(f"Signals fired:       {results['num_signals']}")
     print(f"Completed trades:    {results['num_completed_trades']}")
@@ -49,6 +52,78 @@ def main() -> None:
         for trade in results["trade_log"][-10:]:
             pnl_str = f"pnl=${trade['pnl']:+,.2f}" if trade["pnl"] is not None else "pnl=—"
             print(f"  {trade['time']} | {trade['action']:4} @ ${trade['price']:.2f} x{trade['shares']} | {pnl_str}")
+
+
+def main() -> None:
+    csv_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/historical.csv")
+
+    # DATA GETTER — raw rows replayed from a saved CSV.
+    raw_bar_rows = read_csv_bar_rows(csv_path)
+    symbol = symbol_from_csv_path(csv_path)
+    print(f"Loaded {len(raw_bar_rows)} bars from {csv_path}")
+    print(
+        f"Modes: plot={'on' if config.ENABLE_PLOT else 'off'}, "
+        f"strategy={'on' if config.ENABLE_STRATEGY else 'off'}, "
+        "orders=simulated (a backtest never sends orders)"
+    )
+
+    if not raw_bar_rows:
+        print("No bars to replay.")
+        return
+    if not config.ENABLE_PLOT and not config.ENABLE_STRATEGY:
+        print("Nothing to do: ENABLE_PLOT and ENABLE_STRATEGY are both off in config.py.")
+        return
+
+    strategy = None
+    order_executor = None
+    warmup_bar_count = 0
+    if config.ENABLE_STRATEGY:
+        print("risk management: trailing stop percentage =", config.TRAILING_STOP_PCT, "max hold bars =", config.MAX_HOLD_BARS)
+        strategy = Strategy(config.STRATEGY_NAME)
+        order_executor = SimulatedOrderExecutor(starting_cash=config.STARTING_CASH, symbol=symbol)
+        # Skip warm-up bars where the strategy can't produce a real signal.
+        warmup_bar_count = strategy.LONG_WINDOW + 1
+
+    price_plot = None
+    if config.ENABLE_PLOT:
+        from core.plot_data import PricePlot
+
+        price_plot = PricePlot(title=f"{symbol} — backtest replay of {csv_path}")
+
+    data_handler = DataHandler()
+    pipeline = TradingPipeline(
+        symbol=symbol,
+        strategy=strategy,
+        order_executor=order_executor,
+        price_plot=price_plot,
+        position_size_pct=config.POSITION_SIZE_PCT,
+        trailing_stop_pct=config.TRAILING_STOP_PCT,
+        max_hold_bars=config.MAX_HOLD_BARS,
+        warmup_bar_count=warmup_bar_count,
+    )
+
+    # Same path as live, one bar at a time:
+    # raw row -> DATA FORMATTER -> DATA HANDLER -> plot / strategy -> risk -> sizing -> order
+    for raw_row in raw_bar_rows:
+        data_handler.apply_bar_packet(format_csv_row(raw_row, symbol))
+        pipeline.process(data_handler.get_dataframe())
+
+    if config.ENABLE_STRATEGY:
+        final_dataframe = data_handler.get_dataframe()
+        open_position_shares = (
+            pipeline.position_state.shares if pipeline.position_state is not None else 0
+        )
+        results = summarize_results(
+            trade_log=pipeline.trade_log,
+            starting_cash=config.STARTING_CASH,
+            final_cash=order_executor.cash_balance,
+            open_position_shares=open_position_shares,
+            final_close=float(final_dataframe["Close"].iloc[-1]),
+        )
+        print_results(results)
+
+    if price_plot is not None:
+        price_plot.show()
 
 
 if __name__ == "__main__":
