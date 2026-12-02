@@ -24,7 +24,7 @@ def main() -> None:
     price_dataframe = load_price_dataframe(csv_path)
     print(f"Loaded {len(price_dataframe)} bars from {csv_path}")
     print("risk management: trailing stop percentage =", config.TRAILING_STOP_PCT, "max hold bars =", config.MAX_HOLD_BARS)
-    strategy = Strategy()
+    strategy = Strategy(config.STRATEGY_NAME)
     backtester = Backtester(
         strategy=strategy,
         starting_cash=config.STARTING_CASH,

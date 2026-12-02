@@ -2,7 +2,7 @@ import threading
 
 import config
 from api.ib_client import IBClient
-from core.contracts import create_us_stock
+from core.contracts import create_future_contract, create_us_stock
 from core.orders import create_market_order
 from core.position_sizing import calculate_shares
 from core.risk import PositionState, check_risk_stops
@@ -103,8 +103,18 @@ def main() -> None:
         return
     print(f"Account cash: ${ib_client.available_cash:,.2f}")
 
-    symbol = config.TARGET_TICKERS[0]
-    contract = create_us_stock(symbol)
+    if config.LIVE_INSTRUMENT == "future":
+        symbol = config.FUTURES_SYMBOL
+        contract = create_future_contract(
+            config.FUTURES_SYMBOL,
+            config.FUTURES_EXCHANGE,
+            config.FUTURES_CONTRACT_MONTH,
+        )
+        use_regular_trading_hours_only = 0
+    else:
+        symbol = config.TARGET_TICKERS[0]
+        contract = create_us_stock(symbol)
+        use_regular_trading_hours_only = 1
 
     ib_client.data_handler.clear()
     ib_client.historical_data_end_event.clear()
@@ -116,7 +126,7 @@ def main() -> None:
         WARMUP_DURATION,   # durationStr: history pulled before live updates
         BAR_SIZE,          # barSizeSetting
         "TRADES",          # whatToShow
-        1,                 # useRTH: regular trading hours only
+        use_regular_trading_hours_only,
         1,                 # formatDate: yyyymmdd HH:mm:ss
         True,              # keepUpToDate: switch to live updates after history
         [],                # chartOptions
@@ -127,7 +137,7 @@ def main() -> None:
         ib_client.disconnect()
         return
 
-    strategy = Strategy()
+    strategy = Strategy(config.STRATEGY_NAME)
     initial_dataframe = ib_client.data_handler.get_dataframe()
     print(f"Warm-up complete. {len(initial_dataframe)} bars loaded. Entering live loop for {symbol}.")
 

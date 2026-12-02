@@ -1,16 +1,32 @@
 import threading
 
-from ibapi.client import EClient
+from ibapi.client import EClient, MAX_CLIENT_VER
 from ibapi.common import BarData
 from ibapi.wrapper import EWrapper
 
 from core.data_handler import DataHandler
+
+MIN_API_VERSION_FOR_FRACTIONAL_SIZES = 163
+
+
+def warn_if_ibapi_too_old() -> None:
+    """TWS 10.10+ needs API >= 163 for fractional-size market data."""
+    if MAX_CLIENT_VER >= MIN_API_VERSION_FOR_FRACTIONAL_SIZES:
+        return
+    print(
+        f"WARNING: installed ibapi MAX_CLIENT_VER={MAX_CLIENT_VER} "
+        f"(need >= {MIN_API_VERSION_FOR_FRACTIONAL_SIZES}). "
+        "Some TWS requests may fail with error 10285.\n"
+        "Fix: install IB's official API 10.10+ from "
+        "https://interactivebrokers.github.io/ (pythonclient wheel)."
+    )
 
 
 class IBClient(EWrapper, EClient):
     """IB API client: connection callbacks and message routing only."""
 
     def __init__(self):
+        warn_if_ibapi_too_old()
         EClient.__init__(self, self)
         self.next_order_id = None
         self.connected_event = threading.Event()
@@ -20,8 +36,31 @@ class IBClient(EWrapper, EClient):
         self.available_cash: float | None = None
         self.account_summary_event = threading.Event()
 
-    def error(self, reqId, errorCode, errorString, *args, **kwargs):
-        print(f"API Error | reqId={reqId} | code={errorCode} | {errorString}")
+    def error(
+        self,
+        reqId: int,
+        errorTime: int,
+        errorCode: int,
+        errorString: str,
+        advancedOrderRejectJson: str = "",
+    ):
+        # ibapi 10.x+ added errorTime as 2nd arg; 2104/2106/2158 are informational only.
+        if errorCode in (2104, 2106, 2158):
+            return
+
+        message = f"API Error | reqId={reqId} | code={errorCode} | {errorString}"
+        if errorCode == 10285:
+            message += (
+                f"  ← upgrade ibapi to API {MIN_API_VERSION_FOR_FRACTIONAL_SIZES}+ "
+                "(see README)"
+            )
+        elif errorCode == 162:
+            message += "  ← no historical data for this bar size/contract (try coarser bars)"
+        elif errorCode in (200, 354, 10186, 10090):
+            message += "  ← contract or market-data subscription issue"
+        elif errorCode == 326:
+            message += "  ← client ID already in use; change LIVE_CLIENT_ID or DOWNLOAD_CLIENT_ID"
+        print(message)
 
     def accountSummary(self, reqId: int, account: str, tag: str, value: str, currency: str):
         if tag == "TotalCashValue":

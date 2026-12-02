@@ -4,7 +4,7 @@ from pathlib import Path
 
 import config
 from api.ib_client import IBClient
-from core.contracts import create_us_stock
+from core.contracts import create_future_contract, create_us_stock
 
 HISTORICAL_REQ_ID = 1
 OUTPUT_DIR = Path("data")
@@ -29,8 +29,18 @@ def main() -> None:
         ib_client.disconnect()
         return
 
-    symbol = config.TARGET_TICKERS[0]
-    contract = create_us_stock(symbol)
+    if config.DOWNLOAD_INSTRUMENT == "future":
+        symbol = config.FUTURES_SYMBOL
+        contract = create_future_contract(
+            config.FUTURES_SYMBOL,
+            config.FUTURES_EXCHANGE,
+            config.FUTURES_CONTRACT_MONTH,
+        )
+        use_regular_trading_hours_only = 0
+    else:
+        symbol = config.TARGET_TICKERS[0]
+        contract = create_us_stock(symbol)
+        use_regular_trading_hours_only = 1
 
     ib_client.data_handler.clear()
     ib_client.historical_data_end_event.clear()
@@ -41,7 +51,7 @@ def main() -> None:
         duration_str,
         bar_size,
         "TRADES",
-        1,             # useRTH: regular trading hours only
+        use_regular_trading_hours_only,
         1,             # formatDate: yyyymmdd HH:mm:ss
         False,         # keepUpToDate: one-shot snapshot
         [],            # chartOptions

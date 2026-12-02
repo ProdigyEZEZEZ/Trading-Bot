@@ -10,3 +10,18 @@ def create_us_stock(symbol: str) -> Contract:
     contract.primaryExchange = "NASDAQ"
     contract.currency = "USD"
     return contract
+
+
+def create_future_contract(
+    symbol: str,
+    exchange: str,
+    contract_month: str,
+) -> Contract:
+    """Build a futures contract. `contract_month` is YYYYMM from TWS → Find Contract."""
+    contract = Contract()
+    contract.symbol = symbol.upper()
+    contract.secType = "FUT"
+    contract.exchange = exchange
+    contract.currency = "USD"
+    contract.lastTradeDateOrContractMonth = contract_month
+    return contract

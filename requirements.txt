@@ -1,2 +1,3 @@
-ibapi
+# ibapi: do NOT rely on `pip install ibapi` (stuck at 9.81, API version 157).
+# Install from IB TWS API 10.10+ — see README "Install ibapi".
 pandas

@@ -4,6 +4,8 @@ Automated trading bot in Python using the native Interactive Brokers TWS API (`i
 
 ## Architecture
 
+Planning diagrams (component flow + live/backtest sequences): [`docs/architecture.md`](docs/architecture.md).
+
 ibapi is entirely **asynchronous and event-driven** — there are no blocking request/response pairs. The bot uses a multithreaded design:
 
 - **`EClient.run()`** runs on a background daemon thread.
@@ -37,10 +39,33 @@ get_dataframe() + strategy
 
 - Python 3.9+
 - TWS or IB Gateway with **API enabled** (paper port **7497**)
-- Packages: `ibapi`, `pandas`
+- **ibapi API version ≥ 163** (ships with IB TWS API **10.10+**) — required for current TWS builds
+- `pandas`
+
+### Install ibapi
+
+PyPI `pip install ibapi` is outdated (9.81, version 157) and can trigger **error 10285** with current TWS.
+
+1. Download **API Latest** from [interactivebrokers.github.io](https://interactivebrokers.github.io/)
+2. Open `source/pythonclient/` in the unzipped folder
+3. Build and install:
 
 ```bash
-pip install ibapi pandas
+cd source/pythonclient
+python3 setup.py bdist_wheel
+python3 -m pip install --upgrade dist/ibapi-*.whl
+```
+
+4. Verify:
+
+```bash
+python3 -c "from ibapi.client import MAX_CLIENT_VER; print(MAX_CLIENT_VER)"
+```
+
+Print **163** or higher.
+
+```bash
+pip install pandas
 ```
 
 ## TWS setup
