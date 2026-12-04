@@ -2,4 +2,4 @@
 # Install from IB TWS API 10.10+ — see README "Install ibapi".
 pandas
 matplotlib  # plot_data charts (ENABLE_PLOT)
-requests    # Kalshi public market-data REST (plot_kalshi.py)
+requests    # Kalshi public market-data REST (data_getters/kalshi_getter.py)

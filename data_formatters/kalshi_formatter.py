@@ -10,66 +10,59 @@ from __future__ import annotations
 import pandas as pd
 
 from core.bar_packet import BarPacket
+from data_formatters.bar_formatter import BarFormatter
 
-SOURCE_NAME = "kalshi"
 # IBKR US equity history is Eastern wall-clock; convert Kalshi UTC to that.
 STOCK_COMPARE_TIMEZONE = "US/Eastern"
+PRICE_FIELD_NAMES = ("open_dollars", "high_dollars", "low_dollars", "close_dollars")
 
 
-def _dollars_to_float(value) -> float | None:
-    if value is None:
-        return None
-    return float(value)
+class KalshiBarFormatter(BarFormatter):
+    SOURCE_NAME = "kalshi"
 
+    def __init__(self, symbol: str, candle_period_minutes: int):
+        super().__init__(symbol)
+        self.candle_period_minutes = candle_period_minutes
 
-def _ohlc_from_candle(raw_candle: dict) -> tuple[float, float, float, float] | None:
-    """Prefer last-trade OHLC; fall back to mid of yes bid/ask when no trades."""
-    trade_prices = raw_candle.get("price") or {}
-    open_price = _dollars_to_float(trade_prices.get("open_dollars"))
-    high_price = _dollars_to_float(trade_prices.get("high_dollars"))
-    low_price = _dollars_to_float(trade_prices.get("low_dollars"))
-    close_price = _dollars_to_float(trade_prices.get("close_dollars"))
-
-    if None not in (open_price, high_price, low_price, close_price):
-        return open_price, high_price, low_price, close_price
-
-    yes_bid = raw_candle.get("yes_bid") or {}
-    yes_ask = raw_candle.get("yes_ask") or {}
-    mid_prices = []
-    for field_name in ("open_dollars", "high_dollars", "low_dollars", "close_dollars"):
-        bid_price = _dollars_to_float(yes_bid.get(field_name))
-        ask_price = _dollars_to_float(yes_ask.get(field_name))
-        if bid_price is None or ask_price is None:
+    def format_bar(self, raw_bar: dict, is_update: bool = False) -> BarPacket | None:
+        """Map one raw Kalshi candlestick into a BarPacket, or None if it has no prices."""
+        ohlc_prices = self._ohlc_prices(raw_bar)
+        if ohlc_prices is None:
             return None
-        mid_prices.append((bid_price + ask_price) / 2.0)
-    return tuple(mid_prices)
+        open_price, high_price, low_price, close_price = ohlc_prices
 
+        return BarPacket(
+            time=self._bar_start_time(raw_bar),
+            open=open_price,
+            high=high_price,
+            low=low_price,
+            close=close_price,
+            volume=float(raw_bar.get("volume_fp") or 0.0),
+            symbol=self.symbol,
+            source=self.SOURCE_NAME,
+            is_update=is_update,
+        )
 
-def format_kalshi_candle(
-    raw_candle: dict,
-    market_ticker: str,
-    period_interval_minutes: int,
-) -> BarPacket | None:
-    """Map one raw Kalshi candlestick into a BarPacket, or None if unusable."""
-    ohlc = _ohlc_from_candle(raw_candle)
-    if ohlc is None:
-        return None
+    def _bar_start_time(self, raw_candle: dict) -> pd.Timestamp:
+        """Kalshi stamps the end of the period; BarPacket.time is the bar start, like IBKR."""
+        end_of_period_utc = pd.Timestamp(int(raw_candle["end_period_ts"]), unit="s", tz="UTC")
+        bar_start_utc = end_of_period_utc - pd.Timedelta(minutes=self.candle_period_minutes)
+        return bar_start_utc.tz_convert(STOCK_COMPARE_TIMEZONE).tz_localize(None)
 
-    end_period_utc = pd.Timestamp(int(raw_candle["end_period_ts"]), unit="s", tz="UTC")
-    # BarPacket.time is the bar start, matching how IBKR bars are indexed.
-    bar_start_utc = end_period_utc - pd.Timedelta(minutes=period_interval_minutes)
-    bar_time = bar_start_utc.tz_convert(STOCK_COMPARE_TIMEZONE).tz_localize(None)
+    @staticmethod
+    def _ohlc_prices(raw_candle: dict) -> tuple[float, ...] | None:
+        """Prefer last-trade OHLC; fall back to the mid of yes bid/ask when no trades."""
+        trade_prices = raw_candle.get("price") or {}
+        if all(trade_prices.get(field_name) is not None for field_name in PRICE_FIELD_NAMES):
+            return tuple(float(trade_prices[field_name]) for field_name in PRICE_FIELD_NAMES)
 
-    volume = float(raw_candle.get("volume_fp") or 0.0)
-    open_price, high_price, low_price, close_price = ohlc
-    return BarPacket(
-        time=bar_time,
-        open=open_price,
-        high=high_price,
-        low=low_price,
-        close=close_price,
-        volume=volume,
-        symbol=market_ticker,
-        source=SOURCE_NAME,
-        is_update=False,
-    )
+        yes_bid = raw_candle.get("yes_bid") or {}
+        yes_ask = raw_candle.get("yes_ask") or {}
+        mid_prices = []
+        for field_name in PRICE_FIELD_NAMES:
+            bid_price = yes_bid.get(field_name)
+            ask_price = yes_ask.get(field_name)
+            if bid_price is None or ask_price is None:
+                return None
+            mid_prices.append((float(bid_price) + float(ask_price)) / 2.0)
+        return tuple(mid_prices)

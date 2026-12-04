@@ -79,16 +79,16 @@ def main() -> None:
         # DATA GETTER -> DATA FORMATTER -> DATA HANDLER (runs on the API thread).
         data_handler = DataHandler()
         bar_getter = IbkrBarGetter(
-            ib_client,
             data_handler,
-            instrument.contract,
-            symbol,
-            instrument.use_regular_trading_hours_only,
+            ib_client,
+            instrument,
+            WARMUP_DURATION,
+            BAR_SIZE,
+            # TWS switches to live updates once the warm-up history is delivered.
+            keep_up_to_date=True,
+            history_timeout_seconds=60,
         )
-        # keep_up_to_date: TWS switches to live updates once history is delivered.
-        bar_getter.request_bars(WARMUP_DURATION, BAR_SIZE, keep_up_to_date=True)
-        if not bar_getter.wait_for_history(timeout_seconds=60):
-            print("Timed out waiting for historical data download.")
+        if not bar_getter.load_history():
             return
 
         initial_dataframe = data_handler.get_dataframe()
@@ -115,10 +115,10 @@ def main() -> None:
 
         while True:
             if price_plot is None:
-                bar_getter.wait_for_bar_update()
+                bar_getter.wait_for_next_bar()
             else:
                 # Same wait, but wake regularly so the chart window stays responsive.
-                while not bar_getter.wait_for_bar_update(PLOT_EVENT_INTERVAL_SECONDS):
+                while not bar_getter.wait_for_next_bar(PLOT_EVENT_INTERVAL_SECONDS):
                     price_plot.process_gui_events()
 
             # DATA HANDLER -> plot / strategy -> risk -> sizing -> order

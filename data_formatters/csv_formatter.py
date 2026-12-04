@@ -6,23 +6,22 @@ The only module that knows the column layout written by download_data.py.
 import pandas as pd
 
 from core.bar_packet import BarPacket
+from data_formatters.bar_formatter import BarFormatter
 
-SOURCE_NAME = "csv"
 
+class CsvBarFormatter(BarFormatter):
+    SOURCE_NAME = "csv"
 
-def format_csv_row(raw_row: dict, symbol: str) -> BarPacket:
-    """Map one raw CSV row (time, Open, High, Low, Close, Volume) into a BarPacket.
-
-    Replayed history is always a completed bar, so `is_update` is False.
-    """
-    return BarPacket(
-        time=pd.Timestamp(raw_row["time"]),
-        open=float(raw_row["Open"]),
-        high=float(raw_row["High"]),
-        low=float(raw_row["Low"]),
-        close=float(raw_row["Close"]),
-        volume=float(raw_row["Volume"]),
-        symbol=symbol,
-        source=SOURCE_NAME,
-        is_update=False,
-    )
+    def format_bar(self, raw_bar: dict, is_update: bool = False) -> BarPacket:
+        """Map one raw CSV row (time, Open, High, Low, Close, Volume) into a BarPacket."""
+        return BarPacket(
+            time=pd.Timestamp(raw_bar["time"]),
+            open=float(raw_bar["Open"]),
+            high=float(raw_bar["High"]),
+            low=float(raw_bar["Low"]),
+            close=float(raw_bar["Close"]),
+            volume=float(raw_bar["Volume"]),
+            symbol=self.symbol,
+            source=self.SOURCE_NAME,
+            is_update=is_update,
+        )

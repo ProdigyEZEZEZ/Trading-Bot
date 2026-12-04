@@ -5,8 +5,7 @@ import config
 from core.data_handler import DataHandler
 from core.pipeline import TradingPipeline
 from core.simulated_orders import SimulatedOrderExecutor
-from data_formatters.csv_formatter import format_csv_row
-from data_getters.csv_getter import read_csv_bar_rows, symbol_from_csv_path
+from data_getters.csv_getter import CsvBarGetter
 from strategy.engine import Strategy
 
 
@@ -57,17 +56,20 @@ def print_results(results: dict) -> None:
 def main() -> None:
     csv_path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("data/historical.csv")
 
-    # DATA GETTER — raw rows replayed from a saved CSV.
-    raw_bar_rows = read_csv_bar_rows(csv_path)
-    symbol = symbol_from_csv_path(csv_path)
-    print(f"Loaded {len(raw_bar_rows)} bars from {csv_path}")
+    # DATA GETTER — a saved CSV, replayed one bar at a time as if it were a live feed.
+    data_handler = DataHandler()
+    bar_getter = CsvBarGetter(data_handler, csv_path, replay_bar_by_bar=True)
+    if not bar_getter.load_history():
+        return
+    symbol = bar_getter.symbol
+    print(f"Loaded {bar_getter.unsent_bar_count} bars from {csv_path}")
     print(
         f"Modes: plot={'on' if config.ENABLE_PLOT else 'off'}, "
         f"strategy={'on' if config.ENABLE_STRATEGY else 'off'}, "
         "orders=simulated (a backtest never sends orders)"
     )
 
-    if not raw_bar_rows:
+    if bar_getter.unsent_bar_count == 0:
         print("No bars to replay.")
         return
     if not config.ENABLE_PLOT and not config.ENABLE_STRATEGY:
@@ -90,7 +92,6 @@ def main() -> None:
 
         price_plot = PricePlot(title=f"{symbol} — backtest replay of {csv_path}")
 
-    data_handler = DataHandler()
     pipeline = TradingPipeline(
         symbol=symbol,
         strategy=strategy,
@@ -102,10 +103,10 @@ def main() -> None:
         warmup_bar_count=warmup_bar_count,
     )
 
-    # Same path as live, one bar at a time:
-    # raw row -> DATA FORMATTER -> DATA HANDLER -> plot / strategy -> risk -> sizing -> order
-    for raw_row in raw_bar_rows:
-        data_handler.apply_bar_packet(format_csv_row(raw_row, symbol))
+    # Same loop as live: wait for the next bar (the getter sends it through the
+    # DATA FORMATTER into the DATA HANDLER), then
+    # DATA HANDLER -> plot / strategy -> risk -> sizing -> order
+    while bar_getter.wait_for_next_bar():
         pipeline.process(data_handler.get_dataframe())
 
     if config.ENABLE_STRATEGY:

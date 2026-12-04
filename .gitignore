@@ -14,3 +14,6 @@ env/
 # Secrets
 .env
 *.env
+
+# Local backtest copy (regenerate with: cp data/<file>.csv data/historical.csv)
+data/historical.csv

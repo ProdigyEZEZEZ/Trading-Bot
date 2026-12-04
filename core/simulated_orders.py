@@ -4,8 +4,10 @@ Used by every backtest, and by the live loop when ENABLE_ORDERS is off, so
 strategy, risk, and sizing can run without anything being sent to a broker.
 """
 
+from core.order_executor import OrderExecutor
 
-class SimulatedOrderExecutor:
+
+class SimulatedOrderExecutor(OrderExecutor):
     """Fills every order immediately at the given price and tracks cash.
 
     No commissions or slippage. Nothing here can reach a broker.

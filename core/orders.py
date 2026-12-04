@@ -1,5 +1,7 @@
 from ibapi.order import Order
 
+from core.order_executor import OrderExecutor
+
 
 def create_market_order(action: str, quantity: float) -> Order:
     """Build a simple market order. `action` must be 'BUY' or 'SELL'."""
@@ -20,7 +22,7 @@ def create_market_order(action: str, quantity: float) -> Order:
     return order
 
 
-class IbkrOrderExecutor:
+class IbkrOrderExecutor(OrderExecutor):
     """Create-order stage for IBKR: sends real market orders through TWS.
 
     Only used when ENABLE_ORDERS is on. See core/simulated_orders.py for the

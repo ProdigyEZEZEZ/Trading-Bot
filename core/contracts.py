@@ -14,8 +14,18 @@ class Instrument:
     use_regular_trading_hours_only: int  # reqHistoricalData useRTH: 1 = regular hours only
 
 
-def create_configured_instrument(instrument_type: str) -> Instrument:
-    """Build the instrument config.py describes for "future" or "stock"."""
+def create_configured_instrument(
+    instrument_type: str,
+    stock_symbol: str | None = None,
+    include_extended_hours: bool = False,
+) -> Instrument:
+    """Build the instrument for "future" or "stock".
+
+    For stocks, `stock_symbol` overrides config.TARGET_TICKERS[0] when given.
+    Regular-hours-only is the default for stocks; pass
+    include_extended_hours=True to include premarket and after-hours bars
+    (IBKR useRTH=0). Futures always include all sessions.
+    """
     if instrument_type == "future":
         return Instrument(
             symbol=config.FUTURES_SYMBOL,
@@ -27,11 +37,11 @@ def create_configured_instrument(instrument_type: str) -> Instrument:
             use_regular_trading_hours_only=0,
         )
 
-    symbol = config.TARGET_TICKERS[0]
+    symbol = stock_symbol or config.TARGET_TICKERS[0]
     return Instrument(
-        symbol=symbol,
+        symbol=symbol.upper(),
         contract=create_us_stock(symbol),
-        use_regular_trading_hours_only=1,
+        use_regular_trading_hours_only=0 if include_extended_hours else 1,
     )
 
 

@@ -41,10 +41,3 @@ STARTING_CASH = 100_000.0
 # Risk management — applied to every open position in both backtest and live.
 TRAILING_STOP_PCT = 0.05   # close the position if price falls this far from its peak
 MAX_HOLD_BARS = 100        # close the position after this many completed bars
-
-# Kalshi market plotted by plot_kalshi.py (market data only: no account, no orders).
-# KXJENSENOUT-26 = "Will the CEO of NVIDIA Corporation leave in 2026?"
-KALSHI_SERIES_TICKER = "KXJENSENOUT"
-KALSHI_MARKET_TICKER = "KXJENSENOUT-26"
-# Kalshi candle size in minutes: 1, 60, or 1440 (one day).
-KALSHI_CANDLE_PERIOD_MINUTES = 1440

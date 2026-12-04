@@ -121,22 +121,26 @@ Details as implemented (`core/bar_packet.py`):
 
 ## Where each piece lives
 
-Implemented so far: IBKR (live + historical), CSV replay, and Kalshi **market data** (public REST candles, charted by `plot_kalshi.py`). Kalshi trading and Tiger are not built yet.
+Implemented so far: IBKR (live + historical), CSV replay, and Kalshi **market data** (historical candles from the public REST API). Kalshi trading and Tiger are not built yet.
 
 | Piece | Role | Code |
 |-------|------|------|
-| Data getters | Venue-specific raw fetch / stream / replay | `data_getters/ibkr_getter.py`, `data_getters/csv_getter.py`, `data_getters/kalshi_getter.py` |
-| Data formatter | Raw → shared interface, one formatter per source | `data_formatters/ibkr_formatter.py`, `data_formatters/csv_formatter.py`, `data_formatters/kalshi_formatter.py` |
+| Data getters | Venue-specific raw fetch / stream / replay | `data_getters/bar_getter.py` (abstract `BarGetter`), `ibkr_getter.py`, `kalshi_getter.py`, `csv_getter.py` |
+| Data formatter | Raw → shared interface, one formatter per source | `data_formatters/bar_formatter.py` (abstract `BarFormatter`), `ibkr_formatter.py`, `kalshi_formatter.py`, `csv_formatter.py` |
 | Shared interface | `BarPacket` | `core/bar_packet.py` |
 | DataHandler | Interface → DataFrame append/update | `core/data_handler.py` |
 | plot_data | DataFrame → charts | `core/plot_data.py` |
 | Strategy | Signal | `strategy/` |
 | Risk | Stops: allow / flatten | `core/risk.py` |
 | Position sizing | Quantity | `core/position_sizing.py` |
-| Create order | Venue-specific send, or simulated fill | `core/orders.py` (IBKR), `core/simulated_orders.py` |
+| Create order | Venue-specific send, or simulated fill | `core/order_executor.py` (abstract `OrderExecutor`), `core/orders.py` (IBKR), `core/simulated_orders.py` |
 | Mode flags | `ENABLE_PLOT` / `ENABLE_STRATEGY` / `ENABLE_ORDERS` | `config.py` |
 
+Getters, formatters and order executors each inherit one abstract class, so every source is used through the same methods: `BarGetter.load_history()` / `wait_for_next_bar()`, `BarFormatter.format_bar()`, `OrderExecutor.buy()` / `sell()`.
+
 `core/pipeline.py` (`TradingPipeline`) is the code that walks one DataFrame through plot_data and strategy → risk → position sizing → create order. `main.py` (live) and `backtest.py` (replay) both build the stages above and feed it; `api/ib_client.py` is the IBKR connection the IBKR getter and order executor share.
+
+Every source is saved to the same CSV layout by `download_data.py`, and `plot_csv.py` charts one saved CSV or compares several.
 
 ## Rules
 

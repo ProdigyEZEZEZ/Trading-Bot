@@ -8,32 +8,22 @@ backtest (backtest.py) both hand it to TradingPipeline.process, which runs:
 
 Leaving the plot or the strategy out is how ENABLE_PLOT / ENABLE_STRATEGY
 switch those stages off. Whether an order reaches a venue depends on which
-order executor is supplied (see core/orders.py and core/simulated_orders.py).
+OrderExecutor is supplied (see core/orders.py and core/simulated_orders.py).
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from core.order_executor import OrderExecutor
 from core.position_sizing import calculate_shares
 from core.risk import PositionState, check_risk_stops
 
 if TYPE_CHECKING:
     from core.plot_data import PricePlot
     from strategy.engine import Strategy
-
-
-class OrderExecutor(Protocol):
-    """Create-order stage: what the pipeline needs from any venue or simulator."""
-
-    @property
-    def available_cash(self) -> float | None: ...
-
-    def buy(self, shares: int, price: float) -> bool: ...
-
-    def sell(self, shares: int, price: float) -> bool: ...
 
 
 class TradingPipeline:
